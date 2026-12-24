@@ -1,0 +1,585 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Persetujuan Timbang Badan - Pencak Silat</title>
+    
+    <!-- Tailwind CSS & Font Awesome CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <!-- SweetAlert2 -->
+    <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+    <!-- Signature Pad -->
+    <script src="https://cdn.jsdelivr.net/npm/signature_pad@4.1.7/dist/signature_pad.umd.min.js"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Montserrat:wght@400;600;700;800;900&display=swap');
+        body { 
+            font-family: 'Montserrat', sans-serif; 
+            background-color: #f8fafc; 
+            color: #1e293b; 
+            margin: 0; 
+            -webkit-tap-highlight-color: transparent;
+        }
+        
+        .custom-scroll::-webkit-scrollbar { width: 4px; height: 4px; }
+        .custom-scroll::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 10px; }
+
+        .sig-canvas {
+            width: 100%;
+            height: 190px;
+            border: 2px dashed #94a3b8;
+            border-radius: 0.75rem;
+            background-color: #ffffff;
+            touch-action: none;
+            cursor: crosshair;
+            display: block;
+        }
+
+        .spinner { border: 4px solid rgba(0,0,0,0.1); width: 40px; height: 40px; border-radius: 50%; border-left-color: #0ea5e9; animation: spin 1s linear infinite; }
+        @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+    </style>
+</head>
+<body class="flex flex-col h-screen h-[100dvh] overflow-hidden">
+
+    <!-- HEADER -->
+    <header class="bg-white shadow-sm shrink-0 z-20">
+        <div class="p-3 sm:p-4 flex items-center justify-between bg-slate-800 text-white relative gap-2">
+            <div class="flex items-center gap-2.5 min-w-[70px]">
+                <i class="fas fa-file-signature text-xl sm:text-2xl text-amber-400"></i>
+                <span id="off-mat-badge" class="hidden bg-amber-400 text-slate-900 px-1.5 py-0.5 rounded text-[9px] font-black uppercase"></span>
+            </div>
+            <div class="text-center flex-1 min-w-0">
+                <h1 class="font-black uppercase text-xs sm:text-sm leading-tight tracking-wider text-amber-400 truncate">PERSETUJUAN OFFICIAL</h1>
+                <p class="text-[8px] sm:text-[9px] font-bold opacity-80 uppercase tracking-widest truncate">Timbang Badan Pencak Silat</p>
+            </div>
+            <div class="min-w-[70px] flex justify-end">
+                <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-900/70 border border-slate-700 text-[9px] font-black uppercase">
+                    <span id="off-conn-dot" class="w-2 h-2 rounded-full bg-amber-400"></span>
+                    <span id="off-conn-text">SYNC</span>
+                </span>
+            </div>
+        </div>
+    </header>
+
+    <!-- CONTENT BODY -->
+    <main class="flex-1 overflow-y-auto custom-scroll p-3 sm:p-4" id="app-container">
+        <div class="flex flex-col items-center justify-center h-full text-center px-6">
+            <div class="spinner mb-6"></div>
+            <h2 class="text-lg font-black text-slate-700 uppercase mb-2">Menunggu Petugas Timbang...</h2>
+            <p class="text-xs font-bold text-slate-500 max-w-sm">Layar ini akan otomatis menampilkan data saat Petugas Timbang Badan mengaktifkan partai untuk ditimbang.</p>
+        </div>
+    </main>
+
+<script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
+    import { getDatabase, ref, onValue, update } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-database.js";
+
+    const firebaseConfig = {
+  apiKey: "AIzaSyDtm8ldj5Whqxk4qyCGoVUAqUxPm1uaqFo",
+  authDomain: "ryan-jambi.firebaseapp.com",
+  databaseURL: "https://ryan-jambi-default-rtdb.asia-southeast1.firebasedatabase.app",
+  projectId: "ryan-jambi",
+  storageBucket: "ryan-jambi.firebasestorage.app",
+  messagingSenderId: "103794874952",
+  appId: "1:103794874952:web:c20bc39c516ae2dbe3167d"
+};
+
+    // Dukungan Multi-Gelanggang (?gel=A / ?gel=B)
+    const urlParams = new URLSearchParams(window.location.search);
+    const matCode = (urlParams.get('gel') || '').trim().toUpperCase();
+    const DB_ROOT_PATH = matCode ? `pencak_scoring_state_${matCode}` : 'pencak_scoring_state';
+
+    if (matCode) {
+        const badge = document.getElementById('off-mat-badge');
+        if (badge) {
+            badge.innerText = `GEL. ${matCode}`;
+            badge.classList.remove('hidden');
+        }
+    }
+
+    const app = initializeApp(firebaseConfig);
+    const database = getDatabase(app);
+
+    let activePartaiNum = null;
+    let matchUnsubscribe = null;
+    let renderedSigKey = null;
+    let isConnected = false;
+
+    window.sigPadB = null;
+    window.sigPadM = null;
+    let resizeCleanups = [];
+
+    function escapeHTML(str) {
+        return String(str ?? '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    // Monitor koneksi Firebase
+    onValue(ref(database, '.info/connected'), (snap) => {
+        isConnected = Boolean(snap.val());
+        const dot = document.getElementById('off-conn-dot');
+        const txt = document.getElementById('off-conn-text');
+        if (dot) dot.className = isConnected ? 'w-2 h-2 rounded-full bg-emerald-400 animate-pulse' : 'w-2 h-2 rounded-full bg-rose-500';
+        if (txt) txt.innerText = isConnected ? 'ONLINE' : 'OFFLINE';
+    });
+
+    // 1. DENGARKAN PARTAI YANG DIAKTIFKAN OLEH PETUGAS TIMBANG BADAN
+    const activeRef = ref(database, `${DB_ROOT_PATH}/active_weighin_match`);
+    onValue(activeRef, (snapshot) => {
+        const partaiNum = snapshot.val();
+        if (partaiNum !== null && partaiNum !== undefined && partaiNum !== '') {
+            if (String(activePartaiNum) !== String(partaiNum)) {
+                activePartaiNum = Number(partaiNum);
+                listenToMatch(activePartaiNum);
+            }
+        } else {
+            showWaitingScreen();
+        }
+    });
+
+    // 2. DENGARKAN DATA SPESIFIK PARTAI YANG AKTIF (REALTIME)
+    function listenToMatch(partaiNum) {
+        const arrayIdx = Number(partaiNum) - 1;
+        const matchRef = ref(database, `${DB_ROOT_PATH}/matches/${arrayIdx}`);
+
+        if (matchUnsubscribe) {
+            matchUnsubscribe();
+            matchUnsubscribe = null;
+        }
+
+        matchUnsubscribe = onValue(matchRef, (snapshot) => {
+            const data = snapshot.val();
+            if (data) {
+                const identityKey = `${data.p}_${data.b || ''}_${data.m || ''}_${data.kelas || ''}_${data.cat || ''}_${data.gender || ''}`;
+                if (renderedSigKey !== identityKey) {
+                    fullRenderHTML(data);
+                    renderedSigKey = identityKey;
+                } else {
+                    partialUpdateDOM(data);
+                }
+            } else {
+                showWaitingScreen();
+            }
+        });
+    }
+
+    function cleanupPads() {
+        resizeCleanups.forEach(fn => fn());
+        resizeCleanups = [];
+        if (window.sigPadB) { try { window.sigPadB.off(); } catch {} window.sigPadB = null; }
+        if (window.sigPadM) { try { window.sigPadM.off(); } catch {} window.sigPadM = null; }
+    }
+
+    function showWaitingScreen() {
+        if (matchUnsubscribe) {
+            matchUnsubscribe();
+            matchUnsubscribe = null;
+        }
+        cleanupPads();
+        activePartaiNum = null;
+        renderedSigKey = null;
+        document.getElementById('app-container').innerHTML = `
+            <div class="flex flex-col items-center justify-center h-full text-center px-6 transition-all duration-500">
+                <i class="fas fa-satellite-dish text-5xl text-slate-300 mb-6 animate-pulse"></i>
+                <h2 class="text-lg font-black text-slate-700 uppercase mb-2">Menunggu Partai Aktif</h2>
+                <p class="text-xs font-bold text-slate-500 max-w-sm">Tampilan akan muncul otomatis ketika Petugas Timbang Badan menekan tombol <b>TIMBANG PARTAI INI</b>.</p>
+            </div>
+        `;
+    }
+
+    // Batas Berat Badan (Selaras dengan halaman Timbang Badan)
+    function getWeightLimits(cat, kelas, gender) {
+        cat = (cat || "").toUpperCase().trim();
+        kelas = (kelas || "").toUpperCase().trim();
+        gender = (gender || "").toUpperCase().trim();
+
+        if (cat.includes("USIA DINI")) {
+            switch (kelas) {
+                case 'A': return { min: 26, max: 28, strictMin: false };
+                case 'B': return { min: 28, max: 30, strictMin: true };
+                case 'C': return { min: 30, max: 32, strictMin: true };
+                case 'D': return { min: 32, max: 34, strictMin: true };
+                case 'E': return { min: 34, max: 36, strictMin: true };
+                case 'F': return { min: 36, max: 38, strictMin: true };
+                case 'G': return { min: 38, max: 40, strictMin: true };
+                case 'H': return { min: 40, max: 42, strictMin: true };
+                case 'I': return { min: 42, max: 44, strictMin: true };
+                case 'J': return { min: 44, max: 46, strictMin: true };
+                case 'OPEN': case 'BEBAS': return { min: 64, max: 68, strictMin: true };
+                default: return null;
+            }
+        } else if (cat.includes("PRA REMAJA")) {
+            switch (kelas) {
+                case 'A': return { min: 30, max: 33, strictMin: false };
+                case 'B': return { min: 33, max: 36, strictMin: true };
+                case 'C': return { min: 36, max: 39, strictMin: true };
+                case 'D': return { min: 39, max: 42, strictMin: true };
+                case 'E': return { min: 42, max: 45, strictMin: true };
+                case 'F': return { min: 45, max: 48, strictMin: true };
+                case 'G': return { min: 48, max: 51, strictMin: true };
+                case 'H': return { min: 51, max: 54, strictMin: true };
+                case 'I': return { min: 54, max: 57, strictMin: true };
+                case 'J': return { min: 57, max: 60, strictMin: true };
+                case 'OPEN': case 'BEBAS': return { min: 78, max: 84, strictMin: true };
+                default: return null;
+            }
+        } else if (cat === "REMAJA") {
+            switch (kelas) {
+                case 'A': return { min: 39, max: 43, strictMin: false };
+                case 'B': return { min: 43, max: 47, strictMin: true };
+                case 'C': return { min: 47, max: 51, strictMin: true };
+                case 'D': return { min: 51, max: 55, strictMin: true };
+                case 'E': return { min: 55, max: 59, strictMin: true };
+                case 'F': return { min: 59, max: 63, strictMin: true };
+                case 'G': return { min: 63, max: 67, strictMin: true };
+                case 'H': return { min: 67, max: 71, strictMin: true };
+                case 'I': return { min: 71, max: 75, strictMin: true };
+                case 'J': return { min: 75, max: 79, strictMin: true };
+                case 'OPEN': case 'BEBAS': return gender === 'PUTRA' ? { min: 78, max: 84, strictMin: true } : { min: 79, max: 94, strictMin: true };
+                default: return null;
+            }
+        } else if (cat === "DEWASA") {
+            switch (kelas) {
+                case 'A': return { min: 45, max: 50, strictMin: false };
+                case 'B': return { min: 50, max: 55, strictMin: true };
+                case 'C': return { min: 55, max: 60, strictMin: true };
+                case 'D': return { min: 60, max: 65, strictMin: true };
+                case 'E': return { min: 65, max: 70, strictMin: true };
+                case 'F': return { min: 70, max: 75, strictMin: true };
+                case 'G': return { min: 75, max: 80, strictMin: true };
+                case 'H': return { min: 80, max: 85, strictMin: true };
+                case 'I': return { min: 85, max: 90, strictMin: true };
+                case 'J': return { min: 90, max: 95, strictMin: true };
+                case 'OPEN': case 'BEBAS': return gender === 'PUTRA' ? { min: 95, max: 110, strictMin: true } : { min: 85, max: 100, strictMin: true };
+                default: return null;
+            }
+        }
+        return null;
+    }
+
+    function fullRenderHTML(m) {
+        cleanupPads();
+
+        const isByeB = (m.b === 'BYE' || !m.b);
+        const isByeM = (m.m === 'BYE' || !m.m);
+        const appB = Boolean(m.officialApprovedB);
+        const appM = Boolean(m.officialApprovedM);
+        const isClear = (appB || isByeB) && (appM || isByeM) && !(isByeB && isByeM);
+
+        const limits = getWeightLimits(m.cat, m.kelas, m.gender);
+        let limitText = "BEBAS / SESUAI KETENTUAN";
+        if (limits) {
+            const minSign = limits.strictMin ? "> " : "";
+            const maxText = limits.max === 999 ? "Kg Keatas" : `${limits.max} Kg`;
+            limitText = `${minSign}${limits.min} - ${maxText}`;
+        }
+
+        const sigImgB = m.signatureB || m.ttdOfficialB || '';
+        const sigImgM = m.signatureM || m.ttdOfficialM || '';
+        const timeStrB = m.ttdTimeB ? new Date(m.ttdTimeB).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }) : '';
+        const timeStrM = m.ttdTimeM ? new Date(m.ttdTimeM).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }) : '';
+
+        const html = `
+            <div class="max-w-xl mx-auto pb-10">
+                <!-- Info Partai -->
+                <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 mb-5 text-center">
+                    <div class="flex items-center justify-center gap-2 mb-2">
+                        <span class="inline-block bg-sky-100 text-sky-700 font-black px-4 py-1 rounded-full text-xs">PARTAI ${escapeHTML(m.p)}</span>
+                        <span id="off-clear-badge" class="inline-block ${isClear ? 'bg-emerald-500 text-white' : 'bg-amber-100 text-amber-800'} font-black px-3 py-1 rounded-full text-[10px] uppercase">
+                            ${isClear ? 'CLEAR' : 'MENUNGGU TTD'}
+                        </span>
+                    </div>
+                    <h2 class="text-sm font-black uppercase text-slate-800">${escapeHTML(m.fase)} - KELAS ${escapeHTML(m.kelas)} ${escapeHTML(m.cat)}</h2>
+                    <p class="text-[10px] font-bold text-slate-500 uppercase mt-1">GENDER: ${escapeHTML(m.gender)} | BATAS BERAT: <span class="text-amber-700 font-black">${escapeHTML(limitText)}</span></p>
+                </div>
+
+                <!-- CARD BIRU -->
+                <div class="bg-white rounded-[1.5rem] shadow-lg border border-slate-200 overflow-hidden mb-6 relative">
+                    <div class="absolute top-0 left-0 w-2 h-full bg-blue-600 z-10"></div>
+                    <div class="p-5 pl-7 flex flex-col">
+                        ${!isByeB ? `
+                            <div class="flex items-center gap-4 mb-4 border-b border-slate-100 pb-4">
+                                <img src="${escapeHTML(m.fotoB || m.photoB || 'https://ui-avatars.com/api/?name=' + encodeURIComponent(m.b) + '&background=2563eb&color=fff&size=128&bold=true')}" alt="Foto" class="w-16 h-16 rounded-full border-4 border-blue-100 shadow-sm object-cover shrink-0">
+                                <div class="min-w-0">
+                                    <h3 class="text-base font-black uppercase text-blue-700 leading-tight mb-1 truncate">${escapeHTML(m.b)}</h3>
+                                    <p class="text-[10px] font-bold text-slate-500 uppercase truncate">${escapeHTML(m.kb || '-')}</p>
+                                </div>
+                            </div>
+                            
+                            <!-- Realtime Berat Timbangan -->
+                            <div class="bg-slate-50 rounded-xl p-4 mb-4 border border-slate-200 flex justify-between items-center">
+                                <div>
+                                    <p class="text-[9px] font-black text-slate-400 uppercase mb-1">Berat Timbangan</p>
+                                    <p id="tampil-beratB" class="text-2xl font-black text-slate-800">${m.beratB ? escapeHTML(m.beratB) + ' Kg' : '- Kg'}</p>
+                                </div>
+                                <div id="tampil-statusB" class="${getStatusClass(m.statusB)} px-4 py-2 rounded-lg text-xs font-black uppercase shadow-sm">
+                                    ${escapeHTML(m.statusB || 'BELUM')}
+                                </div>
+                            </div>
+
+                            <!-- Area Persetujuan -->
+                            <div id="area-ttdB" class="${appB ? 'hidden' : 'block'}">
+                                <label class="block text-[10px] font-black text-slate-500 uppercase mb-1">Nama Official / Pelatih Biru</label>
+                                <input type="text" id="official-nameB" value="${escapeHTML(m.officialNameB || '')}" placeholder="Nama Official Biru (Opsional)" class="w-full mb-3 border-2 border-slate-200 focus:border-blue-500 rounded-xl px-3 py-2 text-xs font-bold text-slate-800 uppercase outline-none">
+
+                                <p class="text-xs font-black text-slate-700 mb-2 uppercase"><i class="fas fa-pen-nib mr-1"></i> Tanda Tangan Official Biru</p>
+                                <canvas id="canvasB" class="sig-canvas"></canvas>
+                                <div class="flex gap-2 mt-3">
+                                    <button type="button" onclick="clearCanvas('B')" class="flex-1 bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold text-[11px] py-3 rounded-xl uppercase transition-all cursor-pointer"><i class="fas fa-eraser mr-1"></i> Ulangi</button>
+                                    <button type="button" onclick="saveApproval('B', ${Number(m.p)})" class="flex-[2] bg-emerald-500 hover:bg-emerald-600 text-white font-black text-[11px] py-3 rounded-xl uppercase shadow-md active:scale-95 transition-all cursor-pointer"><i class="fas fa-check-circle mr-1"></i> Setuju &amp; Simpan</button>
+                                </div>
+                            </div>
+
+                            <!-- Tampilan Disetujui -->
+                            <div id="area-approvedB" class="${appB ? 'block' : 'hidden'} text-center bg-emerald-50 border border-emerald-200 rounded-xl p-4">
+                                <i class="fas fa-check-circle text-4xl text-emerald-500 mb-2 block"></i>
+                                <p id="approved-labelB" class="text-xs font-black text-emerald-700 uppercase mb-1">Telah Disetujui Official Biru</p>
+                                <p id="approved-metaB" class="text-[10px] font-bold text-emerald-600 uppercase mb-3">${escapeHTML(m.officialNameB || 'OFFICIAL BIRU')}${timeStrB ? ` • ${timeStrB}` : ''}</p>
+                                <img id="img-ttdB" src="${sigImgB}" class="h-20 mx-auto border border-slate-300 rounded-lg bg-white p-1 object-contain">
+                            </div>
+                        ` : `
+                            <h3 class="text-lg font-black uppercase text-blue-700 mb-1">SUDUT BIRU: BYE</h3>
+                            <div class="text-center text-xs font-bold text-slate-400 italic py-8 bg-slate-50 rounded-xl border border-dashed border-slate-200 mt-4">Peserta Kosong (BYE) / Tidak perlu tanda tangan</div>
+                        `}
+                    </div>
+                </div>
+
+                <!-- CARD MERAH -->
+                <div class="bg-white rounded-[1.5rem] shadow-lg border border-slate-200 overflow-hidden relative">
+                    <div class="absolute top-0 right-0 w-2 h-full bg-red-600 z-10"></div>
+                    <div class="p-5 pr-7 flex flex-col">
+                        ${!isByeM ? `
+                            <div class="flex flex-row-reverse items-center gap-4 mb-4 border-b border-slate-100 pb-4 text-right">
+                                <img src="${escapeHTML(m.fotoM || m.photoM || 'https://ui-avatars.com/api/?name=' + encodeURIComponent(m.m) + '&background=dc2626&color=fff&size=128&bold=true')}" alt="Foto" class="w-16 h-16 rounded-full border-4 border-red-100 shadow-sm object-cover shrink-0">
+                                <div class="min-w-0">
+                                    <h3 class="text-base font-black uppercase text-red-700 leading-tight mb-1 truncate">${escapeHTML(m.m)}</h3>
+                                    <p class="text-[10px] font-bold text-slate-500 uppercase truncate">${escapeHTML(m.km || '-')}</p>
+                                </div>
+                            </div>
+                            
+                            <!-- Realtime Berat Timbangan -->
+                            <div class="bg-slate-50 rounded-xl p-4 mb-4 border border-slate-200 flex flex-row-reverse justify-between items-center text-right">
+                                <div>
+                                    <p class="text-[9px] font-black text-slate-400 uppercase mb-1">Berat Timbangan</p>
+                                    <p id="tampil-beratM" class="text-2xl font-black text-slate-800">${m.beratM ? escapeHTML(m.beratM) + ' Kg' : '- Kg'}</p>
+                                </div>
+                                <div id="tampil-statusM" class="${getStatusClass(m.statusM)} px-4 py-2 rounded-lg text-xs font-black uppercase shadow-sm">
+                                    ${escapeHTML(m.statusM || 'BELUM')}
+                                </div>
+                            </div>
+
+                            <!-- Area Persetujuan -->
+                            <div id="area-ttdM" class="${appM ? 'hidden' : 'block'} text-right">
+                                <label class="block text-[10px] font-black text-slate-500 uppercase mb-1">Nama Official / Pelatih Merah</label>
+                                <input type="text" id="official-nameM" value="${escapeHTML(m.officialNameM || '')}" placeholder="Nama Official Merah (Opsional)" class="w-full mb-3 border-2 border-slate-200 focus:border-red-500 rounded-xl px-3 py-2 text-xs font-bold text-slate-800 uppercase text-right outline-none">
+
+                                <p class="text-xs font-black text-slate-700 mb-2 uppercase"><i class="fas fa-pen-nib mr-1"></i> Tanda Tangan Official Merah</p>
+                                <canvas id="canvasM" class="sig-canvas"></canvas>
+                                <div class="flex flex-row-reverse gap-2 mt-3">
+                                    <button type="button" onclick="clearCanvas('M')" class="flex-1 bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold text-[11px] py-3 rounded-xl uppercase transition-all cursor-pointer"><i class="fas fa-eraser mr-1"></i> Ulangi</button>
+                                    <button type="button" onclick="saveApproval('M', ${Number(m.p)})" class="flex-[2] bg-emerald-500 hover:bg-emerald-600 text-white font-black text-[11px] py-3 rounded-xl uppercase shadow-md active:scale-95 transition-all cursor-pointer"><i class="fas fa-check-circle mr-1"></i> Setuju &amp; Simpan</button>
+                                </div>
+                            </div>
+
+                            <!-- Tampilan Disetujui -->
+                            <div id="area-approvedM" class="${appM ? 'block' : 'hidden'} text-center bg-emerald-50 border border-emerald-200 rounded-xl p-4">
+                                <i class="fas fa-check-circle text-4xl text-emerald-500 mb-2 block"></i>
+                                <p id="approved-labelM" class="text-xs font-black text-emerald-700 uppercase mb-1">Telah Disetujui Official Merah</p>
+                                <p id="approved-metaM" class="text-[10px] font-bold text-emerald-600 uppercase mb-3">${escapeHTML(m.officialNameM || 'OFFICIAL MERAH')}${timeStrM ? ` • ${timeStrM}` : ''}</p>
+                                <img id="img-ttdM" src="${sigImgM}" class="h-20 mx-auto border border-slate-300 rounded-lg bg-white p-1 object-contain">
+                            </div>
+                        ` : `
+                            <h3 class="text-lg font-black uppercase text-red-700 mb-1 text-right">SUDUT MERAH: BYE</h3>
+                            <div class="text-center text-xs font-bold text-slate-400 italic py-8 bg-slate-50 rounded-xl border border-dashed border-slate-200 mt-4">Peserta Kosong (BYE) / Tidak perlu tanda tangan</div>
+                        `}
+                    </div>
+                </div>
+            </div>
+        `;
+
+        document.getElementById('app-container').innerHTML = html;
+
+        requestAnimationFrame(() => {
+            if (!isByeB && !appB) window.sigPadB = initCanvas('canvasB');
+            if (!isByeM && !appM) window.sigPadM = initCanvas('canvasM');
+        });
+    }
+
+    // Update DOM realtime tanpa menghapus coretan yang sedang dibuat Official
+    function partialUpdateDOM(m) {
+        const isByeB = (m.b === 'BYE' || !m.b);
+        const isByeM = (m.m === 'BYE' || !m.m);
+        const appB = Boolean(m.officialApprovedB);
+        const appM = Boolean(m.officialApprovedM);
+        const isClear = (appB || isByeB) && (appM || isByeM) && !(isByeB && isByeM);
+
+        const clearBadge = document.getElementById('off-clear-badge');
+        if (clearBadge) {
+            clearBadge.className = `inline-block ${isClear ? 'bg-emerald-500 text-white' : 'bg-amber-100 text-amber-800'} font-black px-3 py-1 rounded-full text-[10px] uppercase`;
+            clearBadge.innerText = isClear ? 'CLEAR' : 'MENUNGGU TTD';
+        }
+
+        const updateSide = (side, isBye, berat, status, approved, sigImg, offName, ttdTime) => {
+            if (isBye) return;
+            const beratEl = document.getElementById(`tampil-berat${side}`);
+            const statusEl = document.getElementById(`tampil-status${side}`);
+            if (beratEl) beratEl.innerText = berat ? `${berat} Kg` : '- Kg';
+            if (statusEl) {
+                statusEl.innerText = status || 'BELUM';
+                statusEl.className = `${getStatusClass(status)} px-4 py-2 rounded-lg text-xs font-black uppercase shadow-sm`;
+            }
+
+            const areaTtd = document.getElementById(`area-ttd${side}`);
+            const areaApp = document.getElementById(`area-approved${side}`);
+            const imgEl = document.getElementById(`img-ttd${side}`);
+            const metaEl = document.getElementById(`approved-meta${side}`);
+
+            if (approved) {
+                if (areaTtd) { areaTtd.classList.add('hidden'); areaTtd.classList.remove('block'); }
+                if (areaApp) { areaApp.classList.remove('hidden'); areaApp.classList.add('block'); }
+                if (imgEl && sigImg) imgEl.src = sigImg;
+                if (metaEl) {
+                    const tStr = ttdTime ? new Date(ttdTime).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }) : '';
+                    metaEl.innerText = `${offName || (side === 'B' ? 'OFFICIAL BIRU' : 'OFFICIAL MERAH')}${tStr ? ` • ${tStr}` : ''}`;
+                }
+            } else {
+                const wasHidden = areaTtd && areaTtd.classList.contains('hidden');
+                if (areaTtd) { areaTtd.classList.remove('hidden'); areaTtd.classList.add('block'); }
+                if (areaApp) { areaApp.classList.add('hidden'); areaApp.classList.remove('block'); }
+                // Jika baru saja dibatalkan dari halaman Timbang Badan, aktifkan kembali canvas TTD
+                if (wasHidden || !window[`sigPad${side}`]) {
+                    requestAnimationFrame(() => {
+                        window[`sigPad${side}`] = initCanvas(`canvas${side}`);
+                    });
+                }
+            }
+        };
+
+        updateSide('B', isByeB, m.beratB, m.statusB, appB, m.signatureB || m.ttdOfficialB || '', m.officialNameB, m.ttdTimeB);
+        updateSide('M', isByeM, m.beratM, m.statusM, appM, m.signatureM || m.ttdOfficialM || '', m.officialNameM, m.ttdTimeM);
+    }
+
+    function getStatusClass(status) {
+        if (status === 'SAH') return 'bg-emerald-100 text-emerald-700 border border-emerald-300';
+        if (status === 'TIDAK SAH') return 'bg-rose-100 text-rose-700 border border-rose-300';
+        return 'bg-slate-200 text-slate-500 border border-slate-300';
+    }
+
+    function initCanvas(canvasId) {
+        const canvas = document.getElementById(canvasId);
+        if (!canvas) return null;
+
+        const pad = new SignaturePad(canvas, {
+            backgroundColor: 'rgb(255, 255, 255)',
+            penColor: 'rgb(15, 23, 42)',
+            minWidth: 1.5,
+            maxWidth: 3.2
+        });
+
+        let lastWidth = 0;
+        function resizeCanvas() {
+            const w = canvas.offsetWidth;
+            const h = canvas.offsetHeight;
+            if (!w || !h) return;
+            if (Math.abs(w - lastWidth) < 2) return;
+            lastWidth = w;
+
+            const ratio = Math.max(window.devicePixelRatio || 1, 1);
+            const data = pad.toData();
+            canvas.width = w * ratio;
+            canvas.height = h * ratio;
+            canvas.getContext("2d").setTransform(ratio, 0, 0, ratio, 0, 0);
+            pad.clear();
+            if (data && data.length > 0) pad.fromData(data);
+        }
+
+        window.addEventListener("resize", resizeCanvas);
+        resizeCleanups.push(() => window.removeEventListener("resize", resizeCanvas));
+        resizeCanvas();
+        return pad;
+    }
+
+    window.clearCanvas = function(sudut) {
+        if (sudut === 'B' && window.sigPadB) window.sigPadB.clear();
+        if (sudut === 'M' && window.sigPadM) window.sigPadM.clear();
+    };
+
+    window.saveApproval = function(sudut, partaiNum) {
+        const pad = sudut === 'B' ? window.sigPadB : window.sigPadM;
+
+        if (!pad || pad.isEmpty()) {
+            Swal.fire({
+                icon: 'warning',
+                title: 'Tanda Tangan Kosong',
+                text: 'Silakan isi tanda tangan terlebih dahulu sebelum menyimpan.',
+                confirmButtonColor: '#3085d6'
+            });
+            return;
+        }
+
+        if (!isConnected) {
+            Swal.fire({
+                icon: 'error',
+                title: 'Koneksi Terputus',
+                text: 'Perangkat sedang offline. Tunggu hingga status kembali ONLINE.'
+            });
+            return;
+        }
+
+        const nameInput = document.getElementById(`official-name${sudut}`);
+        const officialName = nameInput ? nameInput.value.trim().toUpperCase() : '';
+
+        Swal.fire({
+            title: 'Simpan Persetujuan?',
+            text: "Pastikan hasil timbang sudah benar sebelum menyimpan tanda tangan.",
+            icon: 'question',
+            showCancelButton: true,
+            confirmButtonColor: '#10b981',
+            cancelButtonColor: '#ef4444',
+            confirmButtonText: 'Ya, Setujui',
+            cancelButtonText: 'Batal'
+        }).then((result) => {
+            if (result.isConfirmed) {
+                const dataUrl = pad.toDataURL("image/png");
+                const arrayIdx = Number(partaiNum) - 1;
+                const matchRef = ref(database, `${DB_ROOT_PATH}/matches/${arrayIdx}`);
+                const now = Date.now();
+
+                const updatePayload = {};
+                if (sudut === 'B') {
+                    updatePayload.officialApprovedB = true;
+                    updatePayload.signatureB = dataUrl;
+                    updatePayload.ttdOfficialB = dataUrl;
+                    updatePayload.officialNameB = officialName || 'OFFICIAL BIRU';
+                    updatePayload.ttdTimeB = now;
+                } else {
+                    updatePayload.officialApprovedM = true;
+                    updatePayload.signatureM = dataUrl;
+                    updatePayload.ttdOfficialM = dataUrl;
+                    updatePayload.officialNameM = officialName || 'OFFICIAL MERAH';
+                    updatePayload.ttdTimeM = now;
+                }
+
+                update(matchRef, updatePayload).then(() => {
+                    Swal.fire({
+                        icon: 'success',
+                        title: 'Tersimpan!',
+                        text: 'Persetujuan official berhasil direkam & sinkron ke Timbang Badan.',
+                        timer: 2000,
+                        showConfirmButton: false
+                    });
+                }).catch((error) => {
+                    Swal.fire('Error', 'Gagal menyimpan data: ' + error.message, 'error');
+                });
+            }
+        });
+    };
+</script>
+</body>
+</html>
